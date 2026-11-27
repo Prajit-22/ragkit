@@ -167,6 +167,24 @@ class PipelineMmrTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fetch_k"):
             self.pipe.retrieve_mmr("deploy rollback plan", k=2, fetch_k=1)
 
+    def test_query_mmr_works_through_hybrid_retriever(self):
+        from ragkit import HybridRetriever
+        hybrid_pipe = RAGPipeline(
+            HybridRetriever(BM25Retriever(), VectorRetriever(HashingEmbedder())),
+            EchoLLM(),
+        )
+        hybrid_pipe.ingest([
+            "A rollback plan lets a failed deploy revert quickly.",
+            "A rollback plan lets a failed deploy revert quickly and safely.",
+            "A rollback plan lets a failed deploy revert quickly and safely every time.",
+            "Composting turns kitchen scraps into garden soil.",
+        ])
+        plain = hybrid_pipe.query("deploy rollback plan", k=2)["sources"]
+        self.assertTrue(all("rollback" in s["text"] for s in plain))
+        mmr = hybrid_pipe.query_mmr("deploy rollback plan", k=2, lambda_mult=0.3)["sources"]
+        self.assertIn("Composting turns kitchen scraps into garden soil.",
+                      [s["text"] for s in mmr])
+
     def test_mmr_requires_a_capable_retriever(self):
         bm_pipe = RAGPipeline(BM25Retriever(), EchoLLM())
         bm_pipe.ingest(["alpha beta gamma"])
