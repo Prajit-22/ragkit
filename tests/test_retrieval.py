@@ -263,3 +263,75 @@ class HybridContainsTests(unittest.TestCase):
         lexical.delete("bm25")
         dense.add(DOCS[1])
         self.assertTrue(hybrid.contains("vec"))
+
+
+class HybridMmrTests(unittest.TestCase):
+    class _TableEmbedder:
+        dimensions = 2
+
+        def __init__(self, table):
+            self.table = table
+
+        def embed(self, text):
+            return self.table[text]
+
+    def _hybrid(self):
+        table = {
+            "deployment notes": [1.0, 0.0],
+            "deployment notes alpha": [1.0, 0.05],
+            "deployment notes alpha again": [1.0, 0.0],
+            "deployment notes zebra": [0.0, 1.0],
+        }
+        hybrid = HybridRetriever(BM25Retriever(),
+                                 VectorRetriever(self._TableEmbedder(table)))
+        hybrid.add(Document("n1", "deployment notes alpha"))
+        hybrid.add(Document("n2", "deployment notes alpha again"))
+        hybrid.add(Document("f", "deployment notes zebra"))
+        return hybrid
+
+    def test_search_mmr_diversifies_the_fused_ranking(self):
+        hybrid = self._hybrid()
+        plain = hybrid.search("deployment notes", k=2)
+        self.assertEqual([r.document.id for r in plain], ["n1", "n2"])
+        results = hybrid.search_mmr("deployment notes", k=2, lambda_mult=0.5)
+        self.assertEqual([r.document.id for r in results], ["n1", "f"])
+
+    def test_search_mmr_lambda_one_matches_plain_search(self):
+        hybrid = self._hybrid()
+        plain = [r.document.id for r in hybrid.search("deployment notes", k=3)]
+        mmr = [r.document.id for r in hybrid.search_mmr("deployment notes", k=3, lambda_mult=1.0)]
+        self.assertEqual(plain, mmr)
+
+    def test_search_mmr_keeps_fused_scores(self):
+        hybrid = self._hybrid()
+        plain = {r.document.id: r.score for r in hybrid.search("deployment notes", k=3)}
+        for result in hybrid.search_mmr("deployment notes", k=3, lambda_mult=0.5):
+            self.assertEqual(result.score, plain[result.document.id])
+
+    def test_search_mmr_respects_metadata_filter(self):
+        table = {
+            "shared words": [1.0, 0.0],
+            "shared words en": [1.0, 0.1],
+            "shared words hi": [1.0, 0.0],
+        }
+        hybrid = HybridRetriever(BM25Retriever(),
+                                 VectorRetriever(self._TableEmbedder(table)))
+        hybrid.add(Document("en", "shared words en", {"lang": "en"}))
+        hybrid.add(Document("hi", "shared words hi", {"lang": "hi"}))
+        results = hybrid.search_mmr("shared words", k=2, lambda_mult=0.5,
+                                    metadata_filter={"lang": "hi"})
+        self.assertEqual([r.document.id for r in results], ["hi"])
+
+    def test_search_mmr_validates_arguments(self):
+        hybrid = self._hybrid()
+        with self.assertRaisesRegex(ValueError, "k must be positive"):
+            hybrid.search_mmr("deployment notes", k=0)
+        with self.assertRaisesRegex(ValueError, "lambda_mult"):
+            hybrid.search_mmr("deployment notes", k=2, lambda_mult=1.5)
+        with self.assertRaisesRegex(ValueError, "fetch_k"):
+            hybrid.search_mmr("deployment notes", k=3, fetch_k=2)
+
+    def test_search_mmr_empty_index_returns_empty(self):
+        hybrid = HybridRetriever(BM25Retriever(),
+                                 VectorRetriever(self._TableEmbedder({"anything": [1.0, 0.0]})))
+        self.assertEqual(hybrid.search_mmr("anything", k=2), [])
