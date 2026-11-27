@@ -6,7 +6,8 @@ from collections import Counter
 from typing import Dict, List, Optional, Sequence
 
 from .embeddings import Embedder, tokenize
-from .vectorstore import Document, InMemoryVectorStore, SearchResult
+from .vectorstore import (Document, InMemoryVectorStore, SearchResult,
+                          cosine_similarity)
 
 
 class BM25Retriever:
@@ -205,15 +206,81 @@ class HybridRetriever:
                metadata_filter: Optional[Dict] = None) -> List[SearchResult]:
         if k <= 0:
             raise ValueError("k must be positive")
+        return self._fuse(query, per_side_k=k * 2, metadata_filter=metadata_filter)[:k]
+
+    def _fuse(self, query: str, per_side_k: int,
+              metadata_filter: Optional[Dict]) -> List[SearchResult]:
+        """Reciprocal-rank fusion over both sides' top-``per_side_k`` rankings."""
         fused: Dict[str, float] = {}
         documents: Dict[str, Document] = {}
         for retriever in (self.lexical, self.dense):
-            for rank, result in enumerate(retriever.search(query, k=k * 2, metadata_filter=metadata_filter)):
+            for rank, result in enumerate(retriever.search(query, k=per_side_k, metadata_filter=metadata_filter)):
                 doc_id = result.document.id
                 fused[doc_id] = fused.get(doc_id, 0.0) + 1.0 / (self.rrf_k + rank + 1)
                 documents[doc_id] = result.document
-        ranked = sorted(fused.items(), key=lambda kv: kv[1], reverse=True)[:k]
+        ranked = sorted(fused.items(), key=lambda kv: kv[1], reverse=True)
         return [SearchResult(documents[doc_id], score) for doc_id, score in ranked]
+
+    def search_mmr(self, query: str, k: int = 4, fetch_k: Optional[int] = None,
+                   lambda_mult: float = 0.5,
+                   metadata_filter: Optional[Dict] = None) -> List[SearchResult]:
+        """MMR diversification over the fused ranking.
+
+        Candidates come from a fused search widened to ``fetch_k``; each pick
+        then maximizes ``lambda_mult * relevance - (1 - lambda_mult) *
+        redundancy``, where relevance is the candidate's fused score divided
+        by the pool's best (raw RRF scores are tiny next to a cosine value,
+        so without normalizing lambda would barely move the selection) and
+        redundancy is the candidate's highest dense-side cosine similarity
+        to anything already picked. Returned scores stay the fused RRF
+        scores - lambda changes the selection, not what a score means.
+
+        ``lambda_mult=1`` selects on fused score alone, which reproduces
+        plain ``search`` ordering exactly: widening the per-side pool only
+        admits candidates ranked below every candidate the narrower pool
+        already held, so the top-k is unchanged.
+
+        A candidate the dense side does not hold (possible only when the two
+        sides were populated separately) gets zero redundancy rather than
+        failing the search.
+        """
+        if k <= 0:
+            raise ValueError("k must be positive")
+        if not 0.0 <= lambda_mult <= 1.0:
+            raise ValueError("lambda_mult must be between 0 and 1")
+        if fetch_k is None:
+            fetch_k = max(k * 4, 20)
+        if fetch_k < k:
+            raise ValueError("fetch_k must be >= k")
+        pool = self._fuse(query, per_side_k=max(fetch_k, k * 2),
+                          metadata_filter=metadata_filter)[:fetch_k]
+        if not pool:
+            return []
+        best = pool[0].score
+        # Same-package access (see from_dict): redundancy needs the dense
+        # vectors, which VectorRetriever does not expose per id.
+        vectors = {result.document.id: self.dense.store._vectors.get(result.document.id)
+                   for result in pool}
+        selected: List[SearchResult] = []
+        selected_vectors: List[List[float]] = []
+        while pool and len(selected) < k:
+            best_index, best_value = 0, None
+            for i, result in enumerate(pool):
+                relevance = result.score / best if best > 0 else 0.0
+                vector = vectors[result.document.id]
+                redundancy = 0.0
+                if vector is not None and selected_vectors:
+                    redundancy = max(cosine_similarity(vector, chosen)
+                                     for chosen in selected_vectors)
+                value = lambda_mult * relevance - (1 - lambda_mult) * redundancy
+                if best_value is None or value > best_value:
+                    best_index, best_value = i, value
+            chosen_result = pool.pop(best_index)
+            selected.append(chosen_result)
+            chosen_vector = vectors[chosen_result.document.id]
+            if chosen_vector is not None:
+                selected_vectors.append(chosen_vector)
+        return selected
 
     def to_dict(self) -> Dict:
         """Snapshot both sides of the hybrid as one document.
