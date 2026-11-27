@@ -20,8 +20,8 @@ generate - while staying runnable anywhere Python runs, including CI.
 - **Chunking** - fixed-size windows with overlap, or sentence-aware chunks that never split a sentence.
 - **BM25 retriever** - Okapi BM25 with document-length normalization and metadata filters. Snapshots save to and load from JSON, so a lexical index survives between runs.
 - **Vector retriever** - in-memory cosine-similarity store over any embedder; ships with deterministic `HashingEmbedder` and corpus-fit `TfIdfEmbedder`. Stores snapshot to and load from JSON, so an index survives between runs.
-- **MMR diversification** - maximal marginal relevance on vector search trades a tunable share of relevance for diversity, so near-duplicate chunks stop filling the top-k.
-- **Hybrid retriever** - reciprocal rank fusion over lexical + dense rankings. The whole hybrid snapshots to and loads from one JSON file.
+- **MMR diversification** - maximal marginal relevance on vector or hybrid search trades a tunable share of relevance for diversity, so near-duplicate chunks stop filling the top-k.
+- **Hybrid retriever** - reciprocal rank fusion over lexical + dense rankings, with MMR diversification over the fused ranking. The whole hybrid snapshots to and loads from one JSON file.
 - **RAG pipeline** - ingest, delete, retrieve (plain or MMR-diversified where the retriever supports it), prompt-build, generate; every answer carries its source chunks and scores for citation.
 - **Pluggable LLM** - one-method protocol; `EchoLLM` answers offline for tests and demos.
 
@@ -74,7 +74,7 @@ ragkit/
   retrieval.py     BM25Retriever, VectorRetriever, HybridRetriever (RRF)
   llm.py           LLM protocol, EchoLLM, CallableLLM
   pipeline.py      RAGPipeline: ingest -> retrieve -> prompt -> answer
-tests/             114 unittest tests, stdlib only
+tests/             121 unittest tests, stdlib only
 examples/          offline end-to-end demo with a small markdown corpus
 ```
 
