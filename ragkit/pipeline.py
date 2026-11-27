@@ -67,16 +67,16 @@ class RAGPipeline:
                      metadata_filter: Optional[Dict] = None) -> List[SearchResult]:
         """Retrieve with MMR diversification, when the retriever supports it.
 
-        Only retrievers with a ``search_mmr`` method (today: ``VectorRetriever``)
-        can diversify. Any other retriever raises ``TypeError`` here instead of
-        silently falling back to plain search, so a caller never believes
-        results were diversified when they were not.
+        Retrievers with a ``search_mmr`` method (``VectorRetriever`` and
+        ``HybridRetriever``) can diversify. Any other retriever raises
+        ``TypeError`` here instead of silently falling back to plain search,
+        so a caller never believes results were diversified when they were not.
         """
         search_mmr = getattr(self.retriever, "search_mmr", None)
         if search_mmr is None:
             raise TypeError(
                 f"{type(self.retriever).__name__} does not support MMR search; "
-                "use a VectorRetriever or call retrieve() instead"
+                "use a VectorRetriever or HybridRetriever, or call retrieve() instead"
             )
         return search_mmr(question, k=k, fetch_k=fetch_k, lambda_mult=lambda_mult,
                           metadata_filter=metadata_filter)
